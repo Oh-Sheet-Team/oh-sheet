@@ -696,7 +696,7 @@ def _yt_dlp_search(query: str, *, top_k: int = 5) -> list[dict[str, Any]]:
     # because yt-dlp is always required there.
     import yt_dlp
 
-    from backend.services._ytdlp_utils import apply_ytdlp_cookies
+    from backend.services._ytdlp_utils import apply_ytdlp_cookies, apply_ytdlp_hardening
 
     ydl_opts = {
         "default_search": f"ytsearch{top_k}",
@@ -707,6 +707,7 @@ def _yt_dlp_search(query: str, *, top_k: int = 5) -> list[dict[str, Any]]:
         "socket_timeout": 15,
     }
     apply_ytdlp_cookies(ydl_opts)
+    apply_ytdlp_hardening(ydl_opts)
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         result = ydl.extract_info(f"ytsearch{top_k}:{query}", download=False)
@@ -782,7 +783,7 @@ def _yt_dlp_extract_info(url: str) -> dict[str, Any] | None:
     # Local imports — keeps yt-dlp out of the test import path.
     import yt_dlp
 
-    from backend.services._ytdlp_utils import apply_ytdlp_cookies
+    from backend.services._ytdlp_utils import apply_ytdlp_cookies, apply_ytdlp_hardening
 
     ydl_opts = {
         "quiet": True,
@@ -791,6 +792,7 @@ def _yt_dlp_extract_info(url: str) -> dict[str, Any] | None:
         "socket_timeout": 15,
     }
     apply_ytdlp_cookies(ydl_opts)
+    apply_ytdlp_hardening(ydl_opts)
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         return ydl.extract_info(url, download=False)

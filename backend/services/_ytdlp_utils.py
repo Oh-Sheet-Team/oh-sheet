@@ -78,3 +78,29 @@ def apply_ytdlp_cookies(ydl_opts: dict) -> None:
         return
 
     ydl_opts["cookiefile"] = tmp_path
+
+
+# Player clients + retry/backoff to survive YouTube anti-bot / rate
+# limiting from data-center IPs (Railway, OVH, GCP, ...). The default
+# ``web`` client is the most aggressively bot-checked; the ``tv`` and
+# ``android`` clients frequently extract from cloud IPs *without*
+# cookies. Retries + request sleeps let a transient HTTP 429 back off
+# instead of hard-failing the job.
+_YTDLP_PLAYER_CLIENTS = ["tv", "android", "web_safari"]
+
+
+def apply_ytdlp_hardening(ydl_opts: dict) -> None:
+    """Add anti-rate-limit options to a yt-dlp options dict, in place.
+
+    Sets alternate YouTube player clients and retry/backoff. Safe to call
+    alongside :func:`apply_ytdlp_cookies`; both mutate ``ydl_opts`` and
+    only fill values that are not already set.
+    """
+    extractor_args = ydl_opts.setdefault("extractor_args", {})
+    youtube_args = extractor_args.setdefault("youtube", {})
+    youtube_args.setdefault("player_client", list(_YTDLP_PLAYER_CLIENTS))
+    ydl_opts.setdefault("retries", 5)
+    ydl_opts.setdefault("extractor_retries", 3)
+    ydl_opts.setdefault("sleep_interval_requests", 1)
+    ydl_opts.setdefault("sleep_interval", 2)
+    ydl_opts.setdefault("max_sleep_interval", 10)

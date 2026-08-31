@@ -14,7 +14,7 @@ dependencies = [
     "pydantic-settings>=2.1",
     "python-multipart>=0.0.9",
     "websockets>=12.0",
-    "yt-dlp>=2024.1",
+    "yt-dlp>=2025.1",
     "celery[redis]>=5.3",
     "pretty_midi>=0.2.10",
     "music21>=9.1",
@@ -32,7 +32,7 @@ dev = [
     "lxml>=5.0",
 ]
 youtube = [
-    "yt-dlp>=2024.1",
+    "yt-dlp>=2025.1",
 ]
 # Root utility: merge_midi_to_piano.py
 midi = [
