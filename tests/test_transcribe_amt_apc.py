@@ -2,15 +2,13 @@
 
 Covers:
 
-* ``transcribe_amt_apc.run_amt_apc`` raises ``ImportError`` when the
-  optional ``amt_apc`` package isn't installed (so the dispatcher in
-  ``transcribe.py`` falls back to the Kong/BP path).
+* ``transcribe_amt_apc.run_amt_apc`` invokes AMT-APC's documented CLI and
+  raises a clear error when its source checkout is not provisioned.
 * ``should_route_to_amt_apc`` honors the gating rules: kill switch,
   pop_cover variant override, "cover" user_hint, and the
   ``amt_apc_enabled`` flag.
-* ``_run_basic_pitch_sync`` invokes the AMT-APC pipeline first when
-  cover mode is requested, and falls through to Kong / BP on failure
-  so cover-mode jobs still produce a transcription.
+* ``_run_basic_pitch_sync`` invokes AMT-APC first when cover mode is
+  requested and propagates any failure instead of silently falling back.
 * ``_cover_score_from_transcription`` (in jobs/runner.py) splits notes
   onto staves at middle C and converts seconds → beats correctly.
 
@@ -24,12 +22,13 @@ from pathlib import Path
 
 import pytest
 
-from backend.config import settings
+from backend.config import Settings, settings
 from backend.contracts import (
     HarmonicAnalysis,
     InstrumentRole,
     MidiTrack,
     Note,
+    PipelineConfig,
     QualitySignal,
     TempoMapEntry,
     TranscriptionResult,
@@ -49,29 +48,92 @@ def test_amt_apc_stats_emits_zero_notes_warning():
     assert any("zero notes" in w for w in out)
 
 
-def test_amt_apc_stats_skipped_suppresses_zero_notes_warning():
-    stats = amt_mod.AmtApcStats(skipped=True)
-    assert "zero notes" not in " ".join(stats.as_warnings())
-
-
 # ---------------------------------------------------------------------------
-# AMT-APC wrapper: ImportError when optional dep is missing
+# AMT-APC wrapper: provisioned upstream CLI
 # ---------------------------------------------------------------------------
 
 
-def test_run_amt_apc_raises_import_error_when_dep_missing(monkeypatch, tmp_path):
-    """The dispatcher in transcribe.py catches ImportError and falls back to
-    the Kong/BP path. Verify the wrapper actually raises it."""
-    monkeypatch.setattr(amt_mod, "_AMT_APC_MODEL", None)
-
-    def fake_load():
-        raise ImportError("amt_apc not installed")
-
-    monkeypatch.setattr(amt_mod, "_load_amt_apc", fake_load)
+def test_run_amt_apc_raises_import_error_when_source_is_not_provisioned(
+    monkeypatch, tmp_path,
+):
+    monkeypatch.setattr(settings, "amt_apc_root", None)
     audio = tmp_path / "fake.wav"
     audio.write_bytes(b"\x00" * 100)
-    with pytest.raises(ImportError):
+    with pytest.raises(ImportError, match="not provisioned"):
         amt_mod.run_amt_apc(audio)
+
+
+def test_run_amt_apc_uses_upstream_cli_and_reads_generated_midi(monkeypatch, tmp_path):
+    import subprocess
+
+    import pretty_midi
+
+    root = tmp_path / "amt-apc"
+    (root / "infer").mkdir(parents=True)
+    (root / "infer" / "__main__.py").write_text("# fixture")
+    checkpoint = root / "models" / "params" / "apc.pth"
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_bytes(b"checkpoint")
+    audio = tmp_path / "audio.wav"
+    audio.write_bytes(b"audio")
+
+    monkeypatch.setattr(settings, "amt_apc_root", root)
+    monkeypatch.setattr(settings, "amt_apc_checkpoint_path", None)
+    monkeypatch.setattr(settings, "amt_apc_style", "level2")
+    monkeypatch.setattr(settings, "amt_apc_device", "mps")
+    monkeypatch.setattr(amt_mod, "_audio_duration_sec", lambda _: 12.5)
+    seen: dict[str, object] = {}
+
+    def fake_run(command, **kwargs):
+        seen["command"] = command
+        seen["kwargs"] = kwargs
+        output = Path(command[command.index("--output") + 1])
+        midi = pretty_midi.PrettyMIDI()
+        piano = pretty_midi.Instrument(program=0)
+        piano.notes.append(pretty_midi.Note(velocity=100, pitch=60, start=0, end=1))
+        midi.instruments.append(piano)
+        midi.write(str(output))
+        return subprocess.CompletedProcess(command, 0, "done", "")
+
+    monkeypatch.setattr(amt_mod.subprocess, "run", fake_run)
+    events, midi, stats = amt_mod.run_amt_apc(audio)
+
+    command = seen["command"]
+    assert command[1:3] == ["-m", "infer"]
+    assert command[command.index("--style") + 1] == "level2"
+    assert command[command.index("--device") + 1] == "mps"
+    assert command[command.index("--path_model") + 1] == str(checkpoint)
+    assert seen["kwargs"]["cwd"] == root
+    assert len(midi.instruments) == 1
+    assert events == [(0.0, 1.0, 60, pytest.approx(100 / 127), [])]
+    assert stats.note_count == 1
+    assert stats.audio_duration_sec == 12.5
+
+
+def test_amt_apc_default_timeout_leaves_time_for_transcribe_postprocessing():
+    cli_timeout = Settings.model_fields["amt_apc_timeout_sec"].default
+    stage_timeout = PipelineConfig.model_fields["stage_timeout_sec"].default
+    assert stage_timeout - cli_timeout >= 60
+
+
+def test_amt_apc_cli_timeout_has_a_distinct_error_category(monkeypatch, tmp_path):
+    import subprocess
+
+    monkeypatch.setattr(settings, "amt_apc_timeout_sec", 540)
+
+    def fake_run(command, **kwargs):
+        assert kwargs["timeout"] == 540
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(amt_mod.subprocess, "run", fake_run)
+    with pytest.raises(TimeoutError, match="timed out after 540s"):
+        amt_mod._run_amt_apc_cli(
+            root=tmp_path,
+            checkpoint=tmp_path / "apc.pth",
+            audio_path=tmp_path / "audio.wav",
+            output_path=tmp_path / "cover.mid",
+            device="cpu",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +145,8 @@ def test_should_route_to_amt_apc_disabled_by_kill_switch(monkeypatch):
     monkeypatch.setattr(settings, "amt_apc_enabled", False)
     assert amt_pipeline.should_route_to_amt_apc(variant="pop_cover") is False
     assert amt_pipeline.should_route_to_amt_apc(user_hint="cover") is False
+    assert amt_pipeline.is_amt_apc_requested(variant="pop_cover") is True
+    assert amt_pipeline.is_amt_apc_requested(user_hint="cover") is True
 
 
 def test_should_route_to_amt_apc_pop_cover_variant_triggers(monkeypatch):
@@ -158,11 +222,18 @@ def test_run_basic_pitch_sync_amt_apc_path_runs_for_pop_cover(monkeypatch, tmp_p
     assert pedals == []
 
 
-def test_run_basic_pitch_sync_amt_apc_failure_falls_back_to_kong_or_bp(
-    monkeypatch, tmp_path,
+@pytest.mark.parametrize(
+    ("cause", "public_type", "public_message"),
+    [
+        (ImportError("private detail"), ImportError, "unavailable"),
+        (TimeoutError("private detail"), TimeoutError, "timed out"),
+        (RuntimeError("private detail"), RuntimeError, "inference failed"),
+    ],
+)
+def test_run_basic_pitch_sync_amt_apc_failure_fails_cover_job(
+    monkeypatch, tmp_path, cause, public_type, public_message,
 ):
-    """AMT-APC inference exception falls through so the user still gets a
-    transcription. Verifies the cover-mode → faithful fallback chain."""
+    """A cover failure is actionable without exposing its raw cause or falling back."""
     from backend.services import transcribe as transcribe_mod
     from backend.services import transcribe_pipeline_kong as kong_pipeline
     from backend.services import transcribe_pipeline_stems as stems_mod
@@ -171,45 +242,27 @@ def test_run_basic_pitch_sync_amt_apc_failure_falls_back_to_kong_or_bp(
     audio.write_bytes(b"\x00" * 100)
     stems = _stems_with_files(tmp_path)
 
-    fake_bp_result = TranscriptionResult(
-        midi_tracks=[
-            MidiTrack(
-                instrument=InstrumentRole.MELODY,
-                program=0,
-                confidence=0.7,
-                notes=[Note(pitch=72, onset_sec=0.0, offset_sec=0.5, velocity=70)],
-            ),
-        ],
-        analysis=HarmonicAnalysis(
-            key="C:major",
-            time_signature=(4, 4),
-            tempo_map=[TempoMapEntry(time_sec=0.0, beat=0.0, bpm=120.0)],
-        ),
-        quality=QualitySignal(overall_confidence=0.7, warnings=[]),
-    )
-
     monkeypatch.setattr(settings, "amt_apc_enabled", True)
 
     def _amt_boom(audio_path, stems, stem_stats):
-        raise RuntimeError("amt_apc: weights unavailable")
+        raise cause
 
     monkeypatch.setattr(amt_pipeline, "_run_with_amt_apc", _amt_boom)
-    # Disable Kong so we land on BP stems (ensures fallback chain works).
     monkeypatch.setattr(
         kong_pipeline, "should_route_to_kong",
-        lambda stems, user_hint=None: False,
+        lambda stems, user_hint=None: pytest.fail("Kong fallback must not run"),
     )
     monkeypatch.setattr(
         stems_mod, "_run_with_stems",
-        lambda audio_path, stems, stem_stats: (fake_bp_result, b"MThd_bp"),
+        lambda audio_path, stems, stem_stats: pytest.fail("BP fallback must not run"),
     )
 
-    result, midi_bytes, pedals = transcribe_mod._run_basic_pitch_sync(
-        audio, pre_separated=stems, variant="pop_cover",
-    )
-    assert result is fake_bp_result
-    assert midi_bytes == b"MThd_bp"
-    assert pedals == []
+    with pytest.raises(public_type, match=public_message) as raised:
+        transcribe_mod._run_basic_pitch_sync(
+            audio, pre_separated=stems, variant="pop_cover",
+        )
+    assert "private detail" not in str(raised.value)
+    assert raised.value.__cause__ is cause
 
 
 def test_run_basic_pitch_sync_skips_amt_apc_when_not_cover_mode(

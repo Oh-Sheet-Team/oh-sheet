@@ -156,10 +156,11 @@ def _run_with_amt_apc(
                 )
 
     if not note_events:
-        # Empty AMT-APC output — caller falls back to Kong / BP.
+        # An empty cover is a failed cover request; transcribe.py propagates it
+        # rather than returning a faithful score under the cover label.
         if stem_stats is not None:
             stem_stats.warnings.append(
-                "amt_apc: empty notes; falling back to faithful path",
+                "amt_apc: empty note output",
             )
         raise RuntimeError("amt_apc: empty note output")
 
@@ -310,6 +311,15 @@ def _run_with_amt_apc(
     return result, midi_bytes
 
 
+def is_amt_apc_requested(
+    *,
+    user_hint: str | None = None,
+    variant: str | None = None,
+) -> bool:
+    """Return whether the caller explicitly requested a piano cover."""
+    return variant == "pop_cover" or bool(user_hint and user_hint.lower() == "cover")
+
+
 def should_route_to_amt_apc(
     *,
     user_hint: str | None = None,
@@ -325,12 +335,11 @@ def should_route_to_amt_apc(
          in tests + future API extensions for callers that want cover
          output without flipping the variant).
       3. ``settings.amt_apc_enabled`` — operator-level kill switch.
-         When False, the dispatcher skips AMT-APC even when the variant
-         would otherwise select it (used to roll the model back from a
-         deploy without re-pushing API consumers).
+         When False, this predicate returns False. The dispatcher separately
+         recognizes an explicit cover request and fails it clearly rather than
+         silently choosing a faithful backend.
     """
-    if not settings.amt_apc_enabled:
-        return False
-    if variant == "pop_cover":
-        return True
-    return bool(user_hint and user_hint.lower() == "cover")
+    return settings.amt_apc_enabled and is_amt_apc_requested(
+        user_hint=user_hint,
+        variant=variant,
+    )
