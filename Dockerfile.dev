@@ -13,11 +13,12 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-# System deps: ffmpeg (yt-dlp), lilypond (engrave), gcc/g++ (madmom Cython build).
+# System deps: ffmpeg (yt-dlp), lilypond (engrave), gcc/g++ (madmom Cython build),
+# git (pinned AMT-APC source checkout).
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
-        ffmpeg gcc g++ lilypond \
+        ffmpeg gcc g++ git lilypond \
     && rm -rf /var/lib/apt/lists/*
 
 # Shared package first (changes less often than pyproject.toml).
@@ -29,8 +30,11 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # 0.4 pins tensorflow-macos on Darwin so we install it with --no-deps and
 # rely on the [basic-pitch] extra for actual runtime deps.
 COPY pyproject.toml .
+COPY scripts/bootstrap_amt_apc.py scripts/bootstrap_amt_apc.py
+ENV OHSHEET_AMT_APC_ROOT=/opt/amt-apc
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install setuptools Cython numpy \
  && pip install --no-build-isolation "madmom>=0.16" \
- && pip install ".[pop2piano,basic-pitch]" \
- && pip install --no-deps "basic-pitch>=0.4"
+ && pip install ".[pop2piano,basic-pitch,amt_apc]" \
+ && pip install --no-deps "basic-pitch>=0.4" \
+ && python scripts/bootstrap_amt_apc.py --root "$OHSHEET_AMT_APC_ROOT"

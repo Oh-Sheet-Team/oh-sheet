@@ -43,11 +43,16 @@ WORKDIR /app
 #   lilypond — MusicXML → PDF via musicxml2ly + lilypond (the engrave
 #              service falls back to a 60-byte stub PDF without this)
 #   curl     — health checks / debug
+#   git      — pinned AMT-APC source checkout during image build
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         lilypond \
         curl \
+        git \
     && rm -rf /var/lib/apt/lists/*
+
+# AMT-APC is a source checkout plus a checkpoint, not a pip package.
+ENV OHSHEET_AMT_APC_ROOT=/opt/amt-apc
 
 # Install shared package first (changes less often). --retries/--timeout
 # harden the install against transient PyPI TLS flakes (`SSLError: record
@@ -57,6 +62,7 @@ RUN pip install --no-cache-dir --retries 5 --timeout 120 ./shared
 
 COPY pyproject.toml .
 COPY backend/ backend/
+COPY scripts/bootstrap_amt_apc.py scripts/bootstrap_amt_apc.py
 
 # ---- Stage 3a: ML image target ----
 # Staging ground for step 3 of the image-split migration. Not yet
@@ -69,7 +75,8 @@ COPY backend/ backend/
 # --platform linux/amd64 if targeting Apple Silicon hosts.
 FROM python-base AS ml
 
-RUN pip install --no-cache-dir --retries 5 --timeout 120 ".[pop2piano,demucs]"
+RUN pip install --no-cache-dir --retries 5 --timeout 120 ".[pop2piano,demucs,amt_apc]" \
+ && python scripts/bootstrap_amt_apc.py --root "$OHSHEET_AMT_APC_ROOT"
 
 # Pre-cache HTDemucs pretrained weights (~80 MB). Without this, every
 # fresh container hits the first separate.run job with a cold-start
@@ -94,7 +101,8 @@ FROM python-base AS api
 # Install Python package with Pop2Piano transcription deps.
 # NOTE: essentia only ships x86_64 Linux wheels — build with
 # --platform linux/amd64 if targeting Apple Silicon hosts.
-RUN pip install --no-cache-dir --retries 5 --timeout 120 ".[pop2piano,demucs]"
+RUN pip install --no-cache-dir --retries 5 --timeout 120 ".[pop2piano,demucs,amt_apc]" \
+ && python scripts/bootstrap_amt_apc.py --root "$OHSHEET_AMT_APC_ROOT"
 
 # Pre-cache HTDemucs weights (~80 MB) so the api image can run the
 # separate worker via task_always_eager in tests / dev without paying

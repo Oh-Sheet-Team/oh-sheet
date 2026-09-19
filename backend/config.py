@@ -431,34 +431,37 @@ class Settings(BaseSettings):
     # transcription (license-clean: AMT-APC is MIT, Pop2Piano has no
     # LICENSE file in the upstream repo, see strategy doc §G3).
     #
-    # Any failure (missing dep, weight fetch, inference crash) raises
-    # ImportError/RuntimeError and the dispatcher falls back to the
-    # Kong/BP path so a deploy without the [amt_apc] extra still
-    # produces a transcription (just not the cover-mode rearrangement).
+    # A cover request is strict: an unavailable model or failed inference
+    # fails the job rather than silently returning a faithful Basic Pitch
+    # transcription under the wrong "Piano cover" label.
     #
-    # Dependencies: amt_apc (via the [amt_apc] extra in pyproject.toml),
-    # torch, librosa. Weights are fetched on first use; pre-cache in
-    # Docker build to avoid Cloud Run cold-start latency (~100 MB).
+    # The upstream repository is not a Python package. The [amt_apc] extra
+    # installs its runtime dependencies; scripts/bootstrap_amt_apc.py pins the
+    # source checkout and SHA-256-verified checkpoint. Docker builds bake both
+    # into the image; local installs set ``amt_apc_root`` explicitly.
     #
     # Defaults to True because the user-facing "Piano cover" toggle in
     # the frontend sets ``user_hint=cover`` / ``variant=pop_cover`` and
-    # would otherwise be silently ignored at the kill-switch. When the
-    # ``[amt_apc]`` extra isn't installed the dispatcher still falls
-    # back to the faithful Kong/Basic-Pitch path, so leaving this on
-    # is safe even on deployments without the optional dep.
+    # would otherwise be silently ignored at the kill-switch.
     amt_apc_enabled: bool = True
-    # Sample rate AMT-APC expects — 22.05 kHz mono per the upstream README.
-    amt_apc_sample_rate: int = 22050
     # Device override. None → auto: cuda → mps → cpu.
     amt_apc_device: str | None = None
-    # Optional checkpoint override. None → use the model's bundled default.
-    amt_apc_checkpoint_path: str | None = None
-    # AMT-APC's inference style preset. The upstream model exposes
-    # ``style_token`` (e.g. "amateur" / "professional") that nudges the
-    # decoder toward thicker or thinner arrangements. Default to
-    # ``professional`` for richer voicings; expose as a setting so an
-    # operator can A/B without touching code.
-    amt_apc_style: str = "professional"
+    # Root of the immutable upstream AMT-APC checkout provisioned by
+    # scripts/bootstrap_amt_apc.py. Required outside the Docker image.
+    amt_apc_root: Path | None = None
+    # Optional Python executable for the upstream CLI. None uses the Oh Sheet
+    # worker interpreter, while native macOS setups can point this at a
+    # dedicated Python 3.10 AMT-APC virtual environment.
+    amt_apc_python_executable: str | None = None
+    # Optional checkpoint override. None uses ``models/params/apc.pth`` under
+    # ``amt_apc_root``.
+    amt_apc_checkpoint_path: Path | None = None
+    # AMT-APC's only supported style presets. ``level2`` is the upstream
+    # default and gives an intermediate-density, two-hand piano cover.
+    amt_apc_style: Literal["level1", "level2", "level3"] = "level2"
+    # Leave time within the default 600-second transcribe stage for audio
+    # analysis and result storage after the upstream CLI exits.
+    amt_apc_timeout_sec: int = 540
 
     # ---- CREPE vocal melody (replaces Basic Pitch on vocals stem) ---------
     # Basic Pitch is a polyphonic tracker and has known weaknesses on

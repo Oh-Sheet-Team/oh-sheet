@@ -13,11 +13,14 @@ risky.
 
 ## What replaces it
 
-[AMT-APC](https://github.com/misya11p/amt-apc) (`backend/services/transcribe_amt_apc.py`)
-is an MIT-licensed hFT-Transformer descendant trained on similar
+[AMT-APC](https://github.com/310hz/amt-apc) (`backend/services/transcribe_amt_apc.py`)
+is an hFT-Transformer descendant trained on similar
 pop-track / piano-cover pairs. It is the supported cover-mode
 transcriber for the `pop_cover` `PipelineVariant` and is surfaced as
-the "Piano cover" toggle in the upload UI.
+the "Piano cover" toggle in the upload UI. Oh Sheet pins the upstream source
+revision and verifies the checkpoint checksum at build/install time; the
+upstream source is MIT-licensed. Cover jobs fail rather than silently falling
+back to a faithful transcriber when AMT-APC is unavailable.
 
 ## Migration path
 

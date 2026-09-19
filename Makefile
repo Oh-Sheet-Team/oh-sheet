@@ -14,6 +14,7 @@ HOST         ?= 0.0.0.0
 PORT         ?= 8000
 FLUTTER      ?= flutter
 BASE_IMAGE   ?= ghcr.io/oh-sheet-team/ohsheet-dev-base:latest
+AMT_APC_ROOT ?= $(CURDIR)/.cache/amt-apc
 # Use the same interpreter as `python3` on PATH (after `source venv/bin/activate`,
 # that is your venv). Override if needed: make install PYTHON=.venv/bin/python3
 PYTHON       ?= python3
@@ -31,6 +32,7 @@ help:
 	@echo "  make install-basic-pitch  pip install -e .[basic-pitch]  (basic-pitch[onnx] + pretty_midi)"
 	@echo "  make install-pop2piano    pip install -e .[pop2piano]  (Pop2Piano transformer; preferred path)"
 	@echo "  make install-demucs       pip install -e .[demucs]  (demucs + torch; legacy stem split)"
+	@echo "  make install-amt-apc      install AMT-APC CLI runtime + pinned source + verified checkpoint"
 	@echo "  make install-eval         pip install -e .[eval]  (mir_eval for the offline eval harness)"
 	@echo "  make install-frontend     $(FLUTTER) pub get inside frontend/"
 	@echo ""
@@ -97,11 +99,11 @@ install-demucs:
 	$(PYTHON) -m pip install -e ".[demucs]"
 
 install-amt-apc:
-	# AMT-APC piano-cover transcriber (MIT). Backs the "Piano cover"
-	# UI toggle. Without this extra the dispatcher falls back to the
-	# faithful Kong / Basic-Pitch path. Pulled from GitHub directly —
-	# see pyproject.toml for the commit-pinning note.
+	# AMT-APC publishes an inference CLI, not an installable Python package.
+	# This provisions a pinned checkout and SHA-256-verified checkpoint.
 	$(PYTHON) -m pip install -e ".[amt_apc]"
+	$(PYTHON) scripts/bootstrap_amt_apc.py --root "$(AMT_APC_ROOT)"
+	@echo "Export OHSHEET_AMT_APC_ROOT=$(AMT_APC_ROOT) before starting Oh Sheet."
 
 install-eval:
 	# Offline eval harness — mir_eval only. Assumes ``.[basic-pitch]``

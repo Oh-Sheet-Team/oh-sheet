@@ -15,9 +15,9 @@ Dispatch priority (see :func:`_run_basic_pitch_sync`):
    run Basic Pitch per stem.
 6. **Single-mix Basic Pitch** — final fallback, one BP pass on the mix.
 
-Each lower-priority path is a fallback for any failure in the higher
-priority paths above it, so flipping individual feature flags is always
-safe.
+Faithful-transcription backends fall through in priority order. AMT-APC is
+the exception: an explicit cover request fails if AMT-APC is unavailable, so
+the UI never labels a faithful fallback as a generated piano cover.
 
 Basic Pitch backend selection is left to basic-pitch's auto-pick order
 via ``ICASSP_2022_MODEL_PATH``: on Darwin this resolves to the CoreML
@@ -63,6 +63,7 @@ from backend.services.transcribe_inference import _BasicPitchPass  # noqa: F401 
 from backend.services.transcribe_midi import _rebuild_blob_midi  # noqa: F401 — re-export for tests
 from backend.services.transcribe_pipeline_amt_apc import (  # noqa: F401 — re-export for tests
     _run_with_amt_apc,
+    is_amt_apc_requested,
     should_route_to_amt_apc,
 )
 from backend.services.transcribe_pipeline_kong import (  # noqa: F401 — re-export for tests
@@ -134,9 +135,9 @@ def _run_basic_pitch_sync(
         whole mix + Viterbi melody/bass split + chord recognition on
         the original waveform.
 
-    Any failure in a higher-priority path transparently falls back to
-    the next one, so flipping ``amt_apc_enabled`` / ``kong_enabled`` /
-    ``pop2piano_enabled`` / ``demucs_enabled`` is always safe.
+    Faithful-transcription paths fall through on failure. An explicit
+    AMT-APC cover request is strict and propagates an unavailable-model or
+    inference error instead of returning a different kind of score.
     """
     # Import the pipeline functions via their modules so monkeypatching
     # in tests works correctly (patches the module attribute, not a
@@ -148,11 +149,14 @@ def _run_basic_pitch_sync(
     from backend.services import transcribe_pipeline_stems as _stems_mod  # noqa: PLC0415
 
     # --- AMT-APC cover mode (Phase 8) ---
-    # Runs first when the user explicitly asked for cover output. Uses
-    # the Demucs instrumental stem when available, falling back to the
-    # mix. Failure falls through to the faithful paths so a cover-mode
-    # job still produces *something* if AMT-APC is unavailable.
-    if _amt_mod.should_route_to_amt_apc(user_hint=user_hint, variant=variant):
+    # A cover request is strict. Returning a faithful Basic Pitch score after
+    # the user selected "Piano cover" would silently violate that request, so
+    # unavailable dependencies or inference failures must fail the job.
+    if _amt_mod.is_amt_apc_requested(user_hint=user_hint, variant=variant):
+        if not settings.amt_apc_enabled:
+            raise RuntimeError(
+                "AMT-APC piano cover is disabled by OHSHEET_AMT_APC_ENABLED."
+            )
         amt_stem_stats: StemSeparationStats | None = None
         if pre_separated is not None:
             amt_stem_stats = StemSeparationStats(
@@ -167,17 +171,22 @@ def _run_basic_pitch_sync(
             result, midi_bytes = _amt_mod._run_with_amt_apc(
                 audio_path, pre_separated, amt_stem_stats,
             )
-            return result, midi_bytes, []
         except ImportError as exc:
-            log.warning(
-                "AMT-APC deps unavailable (%s) — falling back to faithful path",
-                exc,
-            )
-        except Exception as exc:  # noqa: BLE001 — never let AMT-APC sink the job
-            log.warning(
-                "AMT-APC inference failed (%s) — falling back to faithful path",
-                exc,
-            )
+            log.exception("AMT-APC cover dependencies unavailable")
+            raise ImportError(
+                "AMT-APC piano cover is unavailable; check its installation "
+                "and checkpoint. No faithful fallback was used."
+            ) from exc
+        except TimeoutError as exc:
+            raise TimeoutError(
+                "AMT-APC piano cover timed out. No faithful fallback was used."
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - retain details in the cause
+            raise RuntimeError(
+                "AMT-APC piano cover inference failed. No faithful fallback "
+                "was used."
+            ) from exc
+        return result, midi_bytes, []
 
     # --- Pre-separated stems (Phase 5 fast-path) ---
     # If the separate worker already ran, every stem WAV is staged
